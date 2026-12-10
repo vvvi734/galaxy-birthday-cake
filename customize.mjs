@@ -1,6 +1,6 @@
 // 把 blessing.json + photos/ 写进站点源码
 // 用法：node customize.mjs <siteDir> <blessing.json>
-import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, copyFileSync } from 'node:fs';
 import { join, dirname, extname } from 'node:path';
 
 const SITE = process.argv[2] || 'site';
@@ -38,19 +38,39 @@ function patch(relativePath, replacer) {
 
 // ---------- 照片 ----------
 const MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
+const LIVE_MIME = { '.gif': 'gif', '.mp4': 'video', '.webm': 'video' };
 const photoDir = join(dirname(CONFIG), 'photos');
 let presetPhotos = [];
 if (existsSync(photoDir)) {
-  const files = readdirSync(photoDir)
-    .filter((name) => MIME[extname(name).toLowerCase()])
-    .sort();
-  presetPhotos = files.map((name, index) => ({
-    id: 'gift-' + (index + 1),
-    dataUrl: `data:${MIME[extname(name).toLowerCase()]};base64,${readFileSync(
-      join(photoDir, name)
-    ).toString('base64')}`,
-  }));
-  console.log(`✓ 内置照片 ${presetPhotos.length} 张：${files.join(', ')}`);
+  const files = readdirSync(photoDir).sort();
+  let index = 0;
+  for (const name of files) {
+    const ext = extname(name).toLowerCase();
+    const full = join(photoDir, name);
+    index += 1;
+    if (MIME[ext]) {
+      presetPhotos.push({
+        id: 'gift-' + index,
+        dataUrl: `data:${MIME[ext]};base64,${readFileSync(full).toString('base64')}`,
+      });
+    } else if (LIVE_MIME[ext]) {
+      // 动图 / 视频走文件引用，避免把几 MB 的 base64 塞进 HTML（也绕开 iOS 对 data: 视频的限制）
+      const mediaDir = join(SITE, 'public', 'media');
+      mkdirSync(mediaDir, { recursive: true });
+      copyFileSync(full, join(mediaDir, name));
+      presetPhotos.push({
+        id: 'gift-' + index,
+        dataUrl: 'media/' + encodeURIComponent(name),
+        live: LIVE_MIME[ext],
+      });
+    } else {
+      index -= 1;
+    }
+  }
+  const liveCount = presetPhotos.filter((item) => item.live).length;
+  console.log(
+    `✓ 内置照片 ${presetPhotos.length - liveCount} 张、动图/视频 ${liveCount} 个：${files.join(', ')}`
+  );
 }
 
 // ---------- 源码 ----------
@@ -100,26 +120,131 @@ patch('src/storage/PhotoStore.js', (source) => {
   );
 });
 
-// 礼物页不加载 40MB 的手势模型；点画布重播整段（蛋糕 → 祝福 → 321 → 照片烟花）
+// 礼物页不加载 40MB 的手势模型；单独的重播按钮（点画布不再重置）
 patch('src/main.js', (source) => {
   const preload = '      handController.schedulePreload();';
-  const tap = '    onCanvasTap: () => landscape?.toggleControls(),';
+  const bind = '  syncPlayback();\n  controls.updateStatus({';
   if (!source.includes(preload)) throw new Error('未找到 handController.schedulePreload');
-  if (!source.includes(tap)) throw new Error('未找到 onCanvasTap');
+  if (!source.includes(bind)) throw new Error('未找到 syncPlayback 初始化位置');
   return source
     .replace(preload, '      // 礼物模式：不预加载手势模型')
     .replace(
-      tap,
+      bind,
       [
-        '    onCanvasTap: () => {',
-        "      if (document.body.classList.contains('gift-mode')) {",
-        '        if (!experience.photoFireworks.playing) experience.replayIntro();',
-        '        return;',
-        '      }',
-        '      landscape?.toggleControls();',
-        '    },',
+        "  document.getElementById('btn-gift-replay')?.addEventListener('click', () => {",
+        '    if (!experience.photoFireworks.playing) experience.replayIntro();',
+        '  });',
+        '  syncPlayback();',
+        '  controls.updateStatus({',
       ].join('\n')
     );
+});
+
+// 动图 / 视频：把静态贴图换成每帧重绘的方形画布
+patch('src/scene/PhotoWall.js', (source) => {
+  const signature = '  addPhoto({ id, dataUrl }) {';
+  const block = `    // 居中裁剪为正方形画布，确保各种宽高比照片都能完美填满圆形徽章
+    const img = new Image();
+    if (/^https?:\\/\\//i.test(dataUrl)) img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      const side = Math.min(img.width, img.height);
+      const sx = (img.width - side) * 0.5;
+      const sy = (img.height - side) * 0.5;
+      const outSize = Math.min(768, Math.max(256, side));
+      const sq = document.createElement('canvas');
+      sq.width = outSize;
+      sq.height = outSize;
+      const sctx = sq.getContext('2d', { colorSpace: 'srgb' }) || sq.getContext('2d');
+      if (sctx) {
+        sctx.drawImage(img, sx, sy, side, side, 0, 0, outSize, outSize);
+        tex.image = sq;
+      } else {
+        tex.image = img;
+      }
+      tex.needsUpdate = true;
+    };
+    img.src = dataUrl;`;
+
+  const replacement = `    // 居中裁剪为正方形画布；动图与视频每帧重绘同一块画布
+    const crop = (source2, width, height) => {
+      const side = Math.min(width, height);
+      const sx = (width - side) * 0.5;
+      const sy = (height - side) * 0.5;
+      const outSize = Math.min(768, Math.max(256, side));
+      const sq = document.createElement('canvas');
+      sq.width = outSize;
+      sq.height = outSize;
+      const sctx = sq.getContext('2d', { colorSpace: 'srgb' }) || sq.getContext('2d');
+      const paint = () => {
+        if (!sctx) return;
+        try {
+          sctx.drawImage(source2, sx, sy, side, side, 0, 0, outSize, outSize);
+          tex.needsUpdate = true;
+        } catch {
+          /* 帧还没准备好 */
+        }
+      };
+      if (sctx) {
+        sctx.drawImage(source2, sx, sy, side, side, 0, 0, outSize, outSize);
+        tex.image = sq;
+      } else {
+        tex.image = source2;
+      }
+      tex.needsUpdate = true;
+      if (live) {
+        this._liveTimers = this._liveTimers || [];
+        this._liveTimers.push(setInterval(paint, 1000 / 12));
+      }
+    };
+
+    if (live === 'video') {
+      const video = document.createElement('video');
+      video.src = dataUrl;
+      video.muted = true;
+      video.loop = true;
+      video.playsInline = true;
+      video.setAttribute('playsinline', '');
+      video.setAttribute('webkit-playsinline', '');
+      video.preload = 'auto';
+      video.addEventListener(
+        'loadeddata',
+        () => {
+          crop(video, video.videoWidth || 640, video.videoHeight || 360);
+          const playing = video.play();
+          if (playing && playing.catch) playing.catch(() => {});
+        },
+        { once: true }
+      );
+      video.load();
+    } else {
+      const img = new Image();
+      if (/^https?:\\/\\//i.test(dataUrl)) img.crossOrigin = 'anonymous';
+      img.onload = () => crop(img, img.width, img.height);
+      img.src = dataUrl;
+    }`;
+
+  if (!source.includes(signature)) throw new Error('未找到 PhotoWall.addPhoto 签名');
+  if (!source.includes(block)) throw new Error('未找到 PhotoWall 裁剪区块');
+  return source.replace(signature, '  addPhoto({ id, dataUrl, live }) {').replace(block, replacement);
+});
+
+// 动图 / 视频不参与粒子烟花（烟花只取静态帧）
+patch('src/ui/Controls.js', (source) => {
+  const marker = '      list.map((item) => item.dataUrl).filter(Boolean),';
+  if (!source.includes(marker)) throw new Error('未找到照片预加载列表');
+  return source.replace(
+    marker,
+    '      list.filter((item) => item.dataUrl && !item.live).map((item) => item.dataUrl),'
+  );
+});
+
+patch('src/scene/Experience.js', (source) => {
+  const marker = '    const photos = this.photoWall.items.map((item) => item.dataUrl).filter(Boolean);';
+  if (!source.includes(marker)) throw new Error('未找到 startPhotoFireworks 照片列表');
+  return source.replace(
+    marker,
+    '    const photos = this.photoWall.items.filter((item) => item.dataUrl && !item.live).map((item) => item.dataUrl);'
+  );
 });
 
 // ---------- 页面外壳 ----------
@@ -161,6 +286,45 @@ const GIFT_CSS = `
       body.gift-mode .poetry-line {
         text-shadow: 0 1px 10px rgba(0, 0, 0, 0.95), 0 0 26px rgba(0, 0, 0, 0.6);
       }
+      /* 重播按钮：和静音按钮同一套小圆钮，放在它左边 */
+      body.gift-mode #btn-gift-replay {
+        position: fixed;
+        top: max(14px, var(--view-safe-top));
+        right: calc(clamp(10px, calc(2 * var(--view-w)), 24px) + 42px);
+        z-index: 7;
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        border-radius: 50%;
+        border: 1px solid rgba(255, 232, 204, 0.22);
+        background: rgba(14, 10, 20, 0.52);
+        color: rgba(246, 235, 224, 0.72);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.15s ease;
+      }
+      body.gift-mode #btn-gift-replay:hover {
+        background: rgba(255, 235, 214, 0.16);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      body.gift-mode #btn-gift-replay:active {
+        transform: scale(0.94);
+      }
+      @media (max-width: 820px) {
+        body.gift-mode #btn-gift-replay {
+          width: 44px;
+          height: 44px;
+          top: calc(var(--view-safe-top) + 64px);
+          right: calc(12px + var(--view-safe-right) + 52px);
+        }
+        body.gift-mode.intro-pending #btn-gift-replay {
+          opacity: 0;
+          pointer-events: none;
+        }
+      }
       @media (max-width: 820px) {
         body.gift-mode .poetry-letter {
           top: auto;
@@ -175,6 +339,13 @@ const PRESET_SCRIPT = `  <script id="gift-preset-photos">window.__CAKE_PRESET_PH
   presetPhotos
 )};</script>
 `;
+
+const REPLAY_BUTTON = `  <button id="btn-gift-replay" type="button" title="重播" aria-label="重播整段祝福">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/>
+      <path d="M3 4.5V10h5.5"/>
+    </svg>
+  </button>`;
 
 patch('index.html', (source) => {
   const title = config.title || 'Happy Birthday';
@@ -201,6 +372,10 @@ patch('index.html', (source) => {
 
   if (giftMode) {
     html = html.replace('</head>', GIFT_CSS + '  </head>');
+    html = html.replace(
+      '  <button id="btn-sound"',
+      REPLAY_BUTTON + '\n\n  <button id="btn-sound"'
+    );
     html = html.replace(
       '  <script type="module" src="/src/main.js"></script>',
       PRESET_SCRIPT + '  <script type="module" src="/src/main.js"></script>'
