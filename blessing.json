@@ -1,6 +1,6 @@
 {
-  "greeting": "Happy Birthday",
-  "to": "亲爱的你",
+  "greeting": "12.11-Happy Birthday",
+  "to": "谢茹冰大姐大",
   "age": "20",
   "lines": [
     "生日快乐！",
@@ -8,7 +8,7 @@
     "星河长明，温柔与惊喜如约而至，",
     "岁岁欢愉，万事胜意。"
   ],
-  "sender": "",
+  "sender": "wy小弟",
   "fireworkText": "",
   "theme": "pinkGold"
 }
