@@ -120,6 +120,29 @@ const GIFT_CSS = `
         pointer-events: none;
         user-select: none;
       }
+      /* 祝福卡片加一层暗底，压在蛋糕上也看得清 */
+      body.gift-mode .poetry-letter {
+        background: linear-gradient(180deg, rgba(10, 7, 18, 0.72), rgba(10, 7, 18, 0.52));
+        border: 1px solid rgba(255, 232, 204, 0.16);
+        border-radius: 18px;
+        padding: 22px 24px;
+        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+        backdrop-filter: blur(9px);
+        -webkit-backdrop-filter: blur(9px);
+      }
+      body.gift-mode .poetry-to,
+      body.gift-mode .poetry-age,
+      body.gift-mode .poetry-lines,
+      body.gift-mode .poetry-line {
+        text-shadow: 0 1px 10px rgba(0, 0, 0, 0.95), 0 0 26px rgba(0, 0, 0, 0.6);
+      }
+      @media (max-width: 820px) {
+        body.gift-mode .poetry-letter {
+          top: auto;
+          bottom: calc(5 * var(--view-h));
+          padding: 18px 18px;
+        }
+      }
     </style>
 `;
 
