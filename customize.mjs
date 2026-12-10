@@ -66,7 +66,11 @@ patch('src/ui/Controls.js', (source) => {
   return source
     .replace(greetingPattern, 'const DEFAULT_GREETING = ' + q(config.greeting || 'Happy Birthday') + ';')
     .replace(blessingPattern, DEFAULT_BLESSING)
-    .replace(holdPattern, `\n      }, ${holdMs});\n    }, lastCharacterAt);`);
+    .replace(holdPattern, `\n      }, ${holdMs});\n    }, lastCharacterAt);`)
+    .replace(
+      "    document.addEventListener('keydown', (e) => {\n      if (\n        this.editingGreeting ||",
+      "    document.addEventListener('keydown', (e) => {\n      if (document.body.classList.contains('gift-mode')) return;\n      if (\n        this.editingGreeting ||"
+    );
 });
 
 if (config.theme) {
@@ -96,11 +100,26 @@ patch('src/storage/PhotoStore.js', (source) => {
   );
 });
 
-// 礼物页不加载 40MB 的手势模型
+// 礼物页不加载 40MB 的手势模型；点画布重播整段（蛋糕 → 祝福 → 321 → 照片烟花）
 patch('src/main.js', (source) => {
-  const marker = '      handController.schedulePreload();';
-  if (!source.includes(marker)) throw new Error('未找到 handController.schedulePreload');
-  return source.replace(marker, '      // 礼物模式：不预加载手势模型');
+  const preload = '      handController.schedulePreload();';
+  const tap = '    onCanvasTap: () => landscape?.toggleControls(),';
+  if (!source.includes(preload)) throw new Error('未找到 handController.schedulePreload');
+  if (!source.includes(tap)) throw new Error('未找到 onCanvasTap');
+  return source
+    .replace(preload, '      // 礼物模式：不预加载手势模型')
+    .replace(
+      tap,
+      [
+        '    onCanvasTap: () => {',
+        "      if (document.body.classList.contains('gift-mode')) {",
+        '        if (!experience.photoFireworks.playing) experience.replayIntro();',
+        '        return;',
+        '      }',
+        '      landscape?.toggleControls();',
+        '    },',
+      ].join('\n')
+    );
 });
 
 // ---------- 页面外壳 ----------
