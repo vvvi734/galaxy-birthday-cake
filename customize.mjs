@@ -1,7 +1,7 @@
-// 把 blessing.json 的祝福写进站点源码
+// 把 blessing.json + photos/ 写进站点源码
 // 用法：node customize.mjs <siteDir> <blessing.json>
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { join, dirname, extname } from 'node:path';
 
 const SITE = process.argv[2] || 'site';
 const CONFIG = process.argv[3] || 'blessing.json';
@@ -35,6 +35,24 @@ function patch(relativePath, replacer) {
   console.log('✓ ' + relativePath);
 }
 
+// ---------- 照片 ----------
+const MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
+const photoDir = join(dirname(CONFIG), 'photos');
+let presetPhotos = [];
+if (existsSync(photoDir)) {
+  const files = readdirSync(photoDir)
+    .filter((name) => MIME[extname(name).toLowerCase()])
+    .sort();
+  presetPhotos = files.map((name, index) => ({
+    id: 'gift-' + (index + 1),
+    dataUrl: `data:${MIME[extname(name).toLowerCase()]};base64,${readFileSync(
+      join(photoDir, name)
+    ).toString('base64')}`,
+  }));
+  console.log(`✓ 内置照片 ${presetPhotos.length} 张：${files.join(', ')}`);
+}
+
+// ---------- 源码 ----------
 patch('src/ui/Controls.js', (source) => {
   const greetingPattern = /const DEFAULT_GREETING = '[^']*';/;
   const blessingPattern = /const DEFAULT_BLESSING = \{[\s\S]*?\n\};/;
@@ -53,15 +71,94 @@ if (config.theme) {
   });
 }
 
+// 内置照片：PhotoStore 先从 window.__CAKE_PRESET_PHOTOS__ 取，再合并 IndexedDB 里的
+patch('src/storage/PhotoStore.js', (source) => {
+  const marker = '  async getAll() {';
+  if (!source.includes(marker)) throw new Error('未找到 PhotoStore.getAll');
+  return source.replace(
+    marker,
+    [
+      '  async getAll() {',
+      '    const presets = Array.isArray(globalThis.__CAKE_PRESET_PHOTOS__) ? globalThis.__CAKE_PRESET_PHOTOS__ : [];',
+      '    const stored = await this._getAllStored();',
+      '    const presetIds = new Set(presets.map((item) => item.id));',
+      '    return [...presets, ...stored.filter((item) => !presetIds.has(item.id))];',
+      '  }',
+      '',
+      '  async _getAllStored() {',
+    ].join('\n')
+  );
+});
+
+// 礼物页不加载 40MB 的手势模型
+patch('src/main.js', (source) => {
+  const marker = '      handController.schedulePreload();';
+  if (!source.includes(marker)) throw new Error('未找到 handController.schedulePreload');
+  return source.replace(marker, '      // 礼物模式：不预加载手势模型');
+});
+
+// ---------- 页面外壳 ----------
+const GIFT_CSS = `
+    <style id="gift-mode-style">
+      /* 礼物模式：只留蛋糕与祝福，其余控件全部隐藏 */
+      body.gift-mode .toolbar,
+      body.gift-mode #btn-toolbar-show,
+      body.gift-mode #btn-landscape,
+      body.gift-mode #hint,
+      body.gift-mode .brand-mark,
+      body.gift-mode #cam-hud,
+      body.gift-mode #hand-reticle,
+      body.gift-mode #photo-modal,
+      body.gift-mode #blessing-modal,
+      body.gift-mode #tree-share-dialog,
+      body.gift-mode #upload-notice-dialog,
+      body.gift-mode #btn-music-next {
+        display: none !important;
+      }
+      body.gift-mode #greeting,
+      body.gift-mode #poetry-letter {
+        pointer-events: none;
+        user-select: none;
+      }
+    </style>
+`;
+
+const PRESET_SCRIPT = `  <script id="gift-preset-photos">window.__CAKE_PRESET_PHOTOS__ = ${JSON.stringify(
+  presetPhotos
+)};</script>
+`;
+
 patch('index.html', (source) => {
   const title = config.title || 'Happy Birthday';
   const titlePattern = /<title>[^<]*<\/title>/;
   const headingPattern = /(<h1\b[\s\S]*?>)([^<]*)(<\/h1>)/;
+  const bodyPattern = /<body class="([^"]*)">/;
   if (!titlePattern.test(source)) throw new Error('未找到 title');
   if (!headingPattern.test(source)) throw new Error('未找到 h1');
-  return source
+  if (!bodyPattern.test(source)) throw new Error('未找到 body class');
+  if (!source.includes('</head>')) throw new Error('未找到 </head>');
+  if (!source.includes('<script type="module" src="/src/main.js"></script>'))
+    throw new Error('未找到 main.js script 标签');
+
+  const giftMode = config.giftMode !== false;
+  let html = source
     .replace(titlePattern, '<title>' + title + '</title>')
-    .replace(headingPattern, (_match, head, text, tail) => head + title + tail);
+    .replace(headingPattern, (_match, head, text, tail) => head + title + tail)
+    .replace(bodyPattern, (_match, classes) =>
+      '<body class="' + (giftMode ? `${classes} gift-mode` : classes) + '">'
+    )
+    .replace(/<h1([^>]*?)\s+title="[^"]*"/, '<h1$1')
+    .replace(/<h1([^>]*?)\s+aria-label="[^"]*"/, '<h1$1')
+    .replace(/(<div id="poetry-letter"[^>]*?)\s+title="[^"]*"/, '$1');
+
+  if (giftMode) {
+    html = html.replace('</head>', GIFT_CSS + '  </head>');
+    html = html.replace(
+      '  <script type="module" src="/src/main.js"></script>',
+      PRESET_SCRIPT + '  <script type="module" src="/src/main.js"></script>'
+    );
+  }
+  return html;
 });
 
-console.log(`祝福已写入：${to} / ${age} 岁 / ${lines.length} 行祝福`);
+console.log(`祝福已写入：${to} / ${age} 岁 / ${lines.length} 行祝福 / ${presetPhotos.length} 张照片`);
