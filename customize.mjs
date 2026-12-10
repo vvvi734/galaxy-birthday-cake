@@ -31,7 +31,8 @@ const DEFAULT_BLESSING = [
 
 function patch(relativePath, replacer) {
   const path = join(SITE, relativePath);
-  writeFileSync(path, replacer(readFileSync(path, 'utf8')));
+  const source = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+  writeFileSync(path, replacer(source));
   console.log('✓ ' + relativePath);
 }
 
@@ -53,14 +54,19 @@ if (existsSync(photoDir)) {
 }
 
 // ---------- 源码 ----------
+const holdMs = Math.max(1000, Number(config.holdMs ?? 12000) || 12000);
+
 patch('src/ui/Controls.js', (source) => {
   const greetingPattern = /const DEFAULT_GREETING = '[^']*';/;
   const blessingPattern = /const DEFAULT_BLESSING = \{[\s\S]*?\n\};/;
+  const holdPattern = /\n      \}, 3000\);\n    \}, lastCharacterAt\);/;
   if (!greetingPattern.test(source)) throw new Error('未找到 DEFAULT_GREETING');
   if (!blessingPattern.test(source)) throw new Error('未找到 DEFAULT_BLESSING');
+  if (!holdPattern.test(source)) throw new Error('未找到祝福停留时间');
   return source
     .replace(greetingPattern, 'const DEFAULT_GREETING = ' + q(config.greeting || 'Happy Birthday') + ';')
-    .replace(blessingPattern, DEFAULT_BLESSING);
+    .replace(blessingPattern, DEFAULT_BLESSING)
+    .replace(holdPattern, `\n      }, ${holdMs});\n    }, lastCharacterAt);`);
 });
 
 if (config.theme) {

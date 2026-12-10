@@ -11,5 +11,6 @@
   ],
   "sender": "wy小弟",
   "fireworkText": "",
-  "theme": "pinkGold"
+  "theme": "pinkGold",
+  "holdMs": 12000
 }
